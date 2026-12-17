@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Arena RPG</title>
+<meta name="claude:search" content="Juego RPG de acción en 2D visto desde arriba. Mueves a un héroe, atacas a hordas de enemigos, ganas experiencia, subes de nivel y gastas puntos en mejoras de habilidades como daño, vida, velocidad y crítico. Parecido a un arena survivor.">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+<style>
+:root{--bg:#f2efe8;--fg:#1d1b18;--card:#fff;--line:#c9c2b4;--acc:#b8860b;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14120f;--fg:#efe9dc;--card:#201d18;--line:#3a352c;--acc:#e0b040}}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px}
+#wrap{position:relative;width:100%;max-width:760px}
+canvas{width:100%;display:block;border:2px solid var(--line);border-radius:10px;background:#2b3a26;touch-action:none}
+#hud{width:100%;max-width:760px;display:grid;gap:6px}
+.bar{height:14px;background:var(--line);border-radius:7px;overflow:hidden;position:relative}
+.bar i{display:block;height:100%;width:0}
+#hp i{background:#c0392b}#xp i{background:#3b82c4}
+.row{display:flex;justify-content:space-between;font-size:14px;flex-wrap:wrap;gap:6px}
+#skills{width:100%;max-width:760px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+#skills h3{margin:0 0 8px;font-size:15px}
+#sg{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:6px}
+button{font:inherit;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;cursor:pointer;text-align:left}
+button:disabled{opacity:.45;cursor:default}
+button.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+#msg{position:absolute;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;background:#000a;color:#fff;border-radius:10px;text-align:center}
+#msg button{background:var(--acc);color:#000;font-weight:700;text-align:center}
+small{opacity:.75}
+body{user-select:none;-webkit-user-select:none}
+@media (pointer:coarse){
+ #skills{position:fixed;left:0;right:0;bottom:0;max-width:none;margin:0;border-radius:12px 12px 0 0;z-index:5;display:none;padding:6px 8px calc(6px + env(safe-area-inset-bottom,0px))}
+ #skills.show{display:block}
+ #skills h3{margin:0 0 4px;font-size:13px}
+ #sg{grid-template-columns:repeat(3,1fr);gap:4px}
+ #sg button{padding:5px;font-size:12px}
+}
+@media (pointer:coarse) and (orientation:landscape){
+ #wrap{max-width:none;width:auto}
+ canvas{height:calc(100vh - 90px);width:auto;max-width:100%}
+}
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="row"><b id="lv">Nivel 1</b><span id="st"></span></div>
+  <div class="bar" id="hp"><i></i></div>
+  <div class="bar" id="xp"><i></i></div>
+</div>
+<div id="wrap">
+  <canvas id="c" width="760" height="480"></canvas>
+  <div id="msg"><h2 id="mt"></h2><p id="mp"></p><button id="go">Jugar</button></div>
+</div>
+<small>Mover: WASD o flechas · Disparar: ESPACIO o mantener clic (apunta con el cursor)<br>Móvil (mejor en horizontal): joystick izquierdo = mover · derecho = apuntar y disparar. Si no lo tocas, dispara solo al enemigo más cercano · Mejoras: teclas 1-6</small>
+<div id="skills"><h3>Mejoras · puntos: <span id="pts">0</span></h3><div id="sg"></div></div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),W=760,H=480;
+const $=id=>document.getElementById(id);
+const UP=[
+ {k:'dmg',n:'Fuerza',d:'+25% daño',f:p=>p.dmg*=1.25},
+ {k:'hp',n:'Vitalidad',d:'+30 vida máx',f:p=>{p.max+=30;p.hp+=30}},
+ {k:'spd',n:'Agilidad',d:'+12% velocidad',f:p=>p.spd*=1.12},
+ {k:'rng',n:'Alcance',d:'+15% alcance de disparo',f:p=>p.rng*=1.15},
+ {k:'crit',n:'Crítico',d:'+10% prob. crítico',f:p=>p.crit+=.1},
+ {k:'reg',n:'Regeneración',d:'+1 vida/seg',f:p=>p.reg+=1}
+];
+let P,E,F,B,keys={},mouse={x:W/2,y:H/2},t0,kills,wave,spawnT,swing,running=false;
+function reset(){
+ P={x:W/2,y:H/2,r:14,hp:100,max:100,lvl:1,xp:0,next:30,dmg:12,spd:150,rng:240,crit:.05,reg:0,pts:0,cd:0,ang:0,lv:{}};
+ E=[];F=[];B=[];kills=0;wave=1;spawnT=0;swing=0;UP.forEach(u=>P.lv[u.k]=0);buildSkills();
+}
+function buildSkills(){
+ $('sg').innerHTML='';
+ UP.forEach((u,i)=>{
+  const b=document.createElement('button');b.id='u'+i;
+  b.onclick=()=>buy(i);$('sg').appendChild(b);
+ });
+ refresh();
+}
+function buy(i){
+ if(!running||P.pts<1)return;
+ P.pts--;P.lv[UP[i].k]++;UP[i].f(P);refresh();
+}
+function refresh(){
+ $('pts').textContent=P.pts;$('skills').classList.toggle('show',P.pts>0);
+ UP.forEach((u,i)=>{
+  const b=$('u'+i);
+  b.innerHTML='<b>['+(i+1)+'] '+u.n+' (nv '+P.lv[u.k]+')</b><br><small>'+u.d+'</small>';
+  b.disabled=P.pts<1;b.classList.toggle('on',P.pts>0);
+ });
+}
+function spawn(){
+ const s=Math.random()*4|0,m=20;
+ let x=s<2?Math.random()*W:(s==2?-m:W+m),y=s<2?(s?H+m:-m):Math.random()*H;
+ const boss=kills>0&&kills%25==24&&!E.some(e=>e.boss);
+ const sc=1+wave*.18;
+ E.push(boss?{x,y,r:26,hp:120*sc,max:120*sc,spd:55,dmg:22,xp:60,boss:1,col:'#7a2a8a'}
+  :{x,y,r:11,hp:22*sc,max:22*sc,spd:(48+Math.random()*30)*(1+wave*.03),dmg:8+wave,xp:8+wave*2,col:'#a83a3a'});
+}
+function attack(){
+ if(P.cd>0||!running)return;
+ P.cd=.28;
+ P.ang=Math.atan2(mouse.y-P.y,mouse.x-P.x);
+ B.push({x:P.x+Math.cos(P.ang)*P.r,y:P.y+Math.sin(P.ang)*P.r,vx:Math.cos(P.ang)*480,vy:Math.sin(P.ang)*480,d:0,max:P.rng});
+}
+function bullets(dt){
+ for(let i=B.length-1;i>=0;i--){
+  const b=B[i];b.x+=b.vx*dt;b.y+=b.vy*dt;b.d+=480*dt;
+  let dead=b.d>b.max||b.x<0||b.x>W||b.y<0||b.y>H;
+  if(!dead)for(const e of E){
+   if(Math.hypot(e.x-b.x,e.y-b.y)<e.r+4){
+    const c=Math.random()<P.crit,v=P.dmg*(c?2:1)*(.85+Math.random()*.3),d=Math.hypot(b.vx,b.vy);
+    e.hp-=v;e.x+=b.vx/d*8;e.y+=b.vy/d*8;
+    F.push({x:e.x,y:e.y-10,t:.7,s:Math.round(v)+(c?'!':''),c:c?'#ffd23f':'#fff'});
+    dead=true;break;
+   }
+  }
+  if(dead)B.splice(i,1);
+ }
+}
+function gain(x){
+ P.xp+=x;
+ while(P.xp>=P.next){
+  P.xp-=P.next;P.lvl++;P.next=Math.round(P.next*1.35+10);P.pts+=2;P.hp=P.max;
+  F.push({x:P.x,y:P.y-30,t:1.2,s:'¡NIVEL '+P.lvl+'!',c:'#7dd3fc'});
+ }
+ refresh();
+}
+function update(dt){
+ let dx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0),dy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+ if(joy.mv){const a=joy.mv.x-joy.mv.ox,b=joy.mv.y-joy.mv.oy,d=Math.hypot(a,b);if(d>8){dx=a/d;dy=b/d}}
+ const l=Math.hypot(dx,dy)||1;
+ P.x=Math.max(P.r,Math.min(W-P.r,P.x+dx/l*P.spd*dt));
+ P.y=Math.max(P.r,Math.min(H-P.r,P.y+dy/l*P.spd*dt));
+ P.cd-=dt;
+ let fire=keys[' ']||keys.mouse;
+ P.ang=Math.atan2(mouse.y-P.y,mouse.x-P.x);
+ if(joy.aim){const a=joy.aim.x-joy.aim.ox,b=joy.aim.y-joy.aim.oy;if(Math.hypot(a,b)>8){P.ang=Math.atan2(b,a);mouse.x=P.x+Math.cos(P.ang)*100;mouse.y=P.y+Math.sin(P.ang)*100}fire=true}
+ else if(TOUCH){let n=null,nd=1e9;for(const e of E){const d=Math.hypot(e.x-P.x,e.y-P.y);if(d<nd){nd=d;n=e}}if(n&&nd<P.rng+20){mouse.x=n.x;mouse.y=n.y;P.ang=Math.atan2(n.y-P.y,n.x-P.x);fire=true}}
+ if(fire)attack();
+ bullets(dt);
+ P.hp=Math.min(P.max,P.hp+P.reg*dt);
+ spawnT-=dt;
+ if(spawnT<=0){spawn();spawnT=Math.max(.35,1.3-wave*.07)}
+ for(const e of E){
+  const ax=P.x-e.x,ay=P.y-e.y,d=Math.hypot(ax,ay)||1;
+  if(d>P.r+e.r-2){e.x+=ax/d*e.spd*dt;e.y+=ay/d*e.spd*dt}
+  else{P.hp-=e.dmg*dt*1.5}
+ }
+ for(let i=E.length-1;i>=0;i--)if(E[i].hp<=0){
+  kills++;gain(E[i].xp);
+  if(kills%10==0){wave++;F.push({x:W/2,y:60,t:1.5,s:'Oleada '+wave,c:'#fca5a5'})}
+  E.splice(i,1);
+ }
+ F.forEach(f=>{f.t-=dt;f.y-=20*dt});F=F.filter(f=>f.t>0);
+ if(P.hp<=0)end();
+}
+function draw(){
+ ctx.fillStyle='#2b3a26';ctx.fillRect(0,0,W,H);
+ ctx.fillStyle='#33452d';
+ for(let x=0;x<W;x+=40)for(let y=0;y<H;y+=40)if((x+y)/40%2==0)ctx.fillRect(x,y,40,40);
+ E.forEach(e=>{
+  ctx.fillStyle=e.col;ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,7);ctx.fill();
+  ctx.fillStyle='#000a';ctx.fillRect(e.x-e.r,e.y-e.r-8,e.r*2,4);
+  ctx.fillStyle='#e74c3c';ctx.fillRect(e.x-e.r,e.y-e.r-8,e.r*2*Math.max(0,e.hp/e.max),4);
+ });
+ B.forEach(b=>{
+  ctx.strokeStyle='#ffd23f';ctx.lineWidth=4;ctx.lineCap='round';ctx.beginPath();
+  ctx.moveTo(b.x,b.y);ctx.lineTo(b.x-b.vx*.02,b.y-b.vy*.02);ctx.stroke();
+ });
+ ctx.fillStyle='#3b82c4';ctx.beginPath();ctx.arc(P.x,P.y,P.r,0,7);ctx.fill();
+ ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(P.x,P.y);
+ ctx.lineTo(P.x+Math.cos(P.ang)*(P.r+8),P.y+Math.sin(P.ang)*(P.r+8));ctx.stroke();
+ ctx.font='bold 14px system-ui';ctx.textAlign='center';
+ F.forEach(f=>{ctx.globalAlpha=Math.min(1,f.t*2);ctx.fillStyle=f.c;ctx.fillText(f.s,f.x,f.y)});
+ ctx.globalAlpha=1;
+ for(const k in joy){
+  const j=joy[k];let a=j.x-j.ox,b=j.y-j.oy;const d=Math.hypot(a,b),m=50;
+  if(d>m){a=a/d*m;b=b/d*m}
+  ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=3;ctx.beginPath();ctx.arc(j.ox,j.oy,m,0,7);ctx.stroke();
+  ctx.fillStyle=k=='aim'?'rgba(255,210,63,.6)':'rgba(255,255,255,.5)';ctx.beginPath();ctx.arc(j.ox+a,j.oy+b,22,0,7);ctx.fill();
+ }
+ $('lv').textContent='Nivel '+P.lvl+' · Oleada '+wave;
+ $('st').textContent='Bajas: '+kills+' · Daño '+Math.round(P.dmg)+' · Vida '+Math.ceil(P.hp)+'/'+P.max;
+ $('hp').firstChild.style.width=Math.max(0,P.hp/P.max*100)+'%';
+ $('xp').firstChild.style.width=P.xp/P.next*100+'%';
+}
+function loop(t){
+ if(!running)return;
+ const dt=Math.min(.05,(t-t0)/1000);t0=t;
+ update(dt);draw();
+ if(running)requestAnimationFrame(loop);
+}
+function start(){reset();$('msg').style.display='none';running=true;t0=performance.now();requestAnimationFrame(loop)}
+function end(){
+ running=false;draw();
+ $('mt').textContent='Has caído';
+ $('mp').textContent='Nivel '+P.lvl+' · '+kills+' bajas · Oleada '+wave;
+ $('go').textContent='Reintentar';$('msg').style.display='flex';
+}
+addEventListener('keydown',e=>{
+ const k=e.key.toLowerCase();keys[k]=true;
+ if(k===' ')e.preventDefault();
+ if(k>='1'&&k<='6')buy(+k-1);
+});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+function pos(e){const r=cv.getBoundingClientRect();mouse.x=(e.clientX-r.left)*W/r.width;mouse.y=(e.clientY-r.top)*H/r.height}
+const TOUCH=matchMedia('(pointer:coarse)').matches||'ontouchstart' in window,joy={};
+function cpos(e){const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height}}
+cv.addEventListener('pointerdown',e=>{
+ if(e.pointerType==='mouse'){pos(e);keys.mouse=true;attack();return}
+ e.preventDefault();cv.setPointerCapture(e.pointerId);
+ const p=cpos(e),k=p.x<W/2?'mv':'aim';
+ if(!joy[k])joy[k]={id:e.pointerId,ox:p.x,oy:p.y,x:p.x,y:p.y};
+});
+cv.addEventListener('pointermove',e=>{
+ if(e.pointerType==='mouse'){pos(e);return}
+ const p=cpos(e);
+ for(const k in joy)if(joy[k].id===e.pointerId){joy[k].x=p.x;joy[k].y=p.y}
+});
+function up(e){
+ if(e.pointerType==='mouse'){keys.mouse=false;return}
+ for(const k in joy)if(joy[k].id===e.pointerId)delete joy[k];
+}
+addEventListener('pointerup',up);addEventListener('pointercancel',up);
+$('go').onclick=start;
+reset();
+$('mt').textContent='Arena RPG';
+$('mp').innerHTML='Derrota enemigos, sube de nivel y mejora a tu héroe.<br>Cada nivel te da 2 puntos de mejora.';
+$('msg').style.display='flex';draw();
+</script>
+</body>
+</html>
